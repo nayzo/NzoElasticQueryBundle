@@ -1,0 +1,9 @@
+parameters:
+    level: max
+    phpVersion: 80100
+    treatPhpDocTypesAsCertain: false
+    paths:
+        - .
+    excludePaths:
+        - vendor/*
+        - Tests/*

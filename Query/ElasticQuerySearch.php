@@ -1,118 +1,102 @@
 <?php
 
-/**
+/*
  * This file is part of the NzoElasticQueryBundle package.
  *
- * (c) Ala Eddine Khefifi <alakhefifi@gmail.com>
+ * (c) Ala Eddine Khefifi <alakfpro@gmail.com>
  *
  * For the full copyright and license information, please view the LICENSE
  * file that was distributed with this source code.
  */
 
+declare(strict_types=1);
+
 namespace Nzo\ElasticQueryBundle\Query;
 
-use Nzo\ElasticQueryBundle\Security\SearchAccessChecker;
+use FOS\ElasticaBundle\Event\PostElasticaRequestEvent;
 use FOS\ElasticaBundle\Manager\RepositoryManagerInterface;
 use Nzo\ElasticQueryBundle\Manager\SearchManager;
+use Nzo\ElasticQueryBundle\Repository\SearchRepository;
+use Nzo\ElasticQueryBundle\Security\SearchAccessChecker;
+use Nzo\ElasticQueryBundle\Service\IndexTools;
 use Nzo\ElasticQueryBundle\Validator\SchemaValidator;
-use Nzo\ElasticQueryBundle\Validator\QueryValidator;
+use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
-use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class ElasticQuerySearch
 {
-    private $queryValidator;
-    private $schemaValidator;
-    private $searchManager;
-    private $searchAccessChecker;
-    private $repositoryManager;
-    private $options;
-
     public function __construct(
-        QueryValidator $queryValidator,
-        SchemaValidator $schemaValidator,
-        SearchManager $searchManager,
-        SearchAccessChecker $searchAccessChecker,
-        RepositoryManagerInterface $repositoryManager,
-        array $options
+        private readonly SearchAccessChecker $accessChecker,
+        private readonly SchemaValidator $schemaValidator,
+        private readonly SearchManager $searchManager,
+        private readonly IndexTools $indexTools,
+        private readonly RepositoryManagerInterface $repositoryManager,
+        private readonly EventDispatcherInterface $eventDispatcher,
+        private readonly int $defaultPageNumber,
+        private readonly int $limitPerPage,
+        private readonly int $itemsMaxLimit,
+        private readonly int $maxResultWindow,
+        private readonly bool $showScore,
     ) {
-        $this->queryValidator = $queryValidator;
-        $this->schemaValidator = $schemaValidator;
-        $this->searchManager = $searchManager;
-        $this->searchAccessChecker = $searchAccessChecker;
-        $this->repositoryManager = $repositoryManager;
-        $this->options = $options;
     }
 
     /**
-     * @param string|array|object $query (json, array or object)
-     * @param string $entityNamespace The FQCN (fully qualified class name) of the entity to execute the search on.
-     * @param null|int $page
-     * @param null|int $limit
-     * @param array $accessOptions The role must be valid in order to execute the search. The exception "message" is optional: ['role' => '..', 'message' => '..']
-     * @return array
+     * @param array<string, mixed>|string|\stdClass         $query
+     * @param array{role: string, message?: string}|array{} $accessOptions
+     *
+     * @return array{items: list<object|array<array-key, mixed>>, totalItems: int, totalPages: int}
      */
-    public function search($query, $entityNamespace, $page = null, $limit = null, array $accessOptions = [])
+    public function search(string|array|\stdClass $query, string $entityNamespace, ?int $page = null, ?int $limit = null, array $accessOptions = []): array
     {
-        $this->searchAccessChecker->handleSearchAccess($accessOptions);
+        $this->accessChecker->handleSearchAccess($accessOptions);
 
-        // $query must be or become an object
-        if (\is_array($query)) {
-            $query = \json_decode(\json_encode($query));
-        } elseif (\is_string($query)) {
-            $query = \json_decode($query);
+        $page ??= $this->defaultPageNumber;
+        $limit ??= $this->limitPerPage;
+        if ($page < 1 || $limit < 1) {
+            throw new BadRequestHttpException('Page and limit must be positive integers.');
         }
 
-        if (!empty($query->query)) {
-            if (empty($query->query->search) || \is_array($query->query->search)) {
-                $query->query->search = new \stdClass;
+        $limit = min($limit, $this->itemsMaxLimit);
+        if ($page - 1 > intdiv($this->maxResultWindow - 1, $limit)) {
+            throw new BadRequestHttpException('The page starts outside the search result window.');
+        }
+
+        $offset = ($page - 1) * $limit;
+        $index = $this->indexTools->getIndexForModel($entityNamespace);
+        $elasticQuery = $this->searchManager->resolveQueryMapping($this->schemaValidator->decode($query), $index);
+        $repository = $this->repositoryManager->getRepository($index->getName());
+        if (!$repository instanceof SearchRepository) {
+            throw new \LogicException(sprintf('Configure a %s for the "%s" index.', SearchRepository::class, $index->getName()));
+        }
+
+        // FOSElastica's paginator does not expose the response's shard or timeout metadata.
+        $incomplete = false;
+        $listener = static function (PostElasticaRequestEvent $event) use (&$incomplete): void {
+            if (!str_ends_with($event->getRequest()->getUri()->getPath(), '/_search')) {
+                return;
             }
-        }
 
-        $this->queryValidator->resetValidationErrors();
-        if (!$this->schemaValidator->isJsonSchemaValid($query)) {
-            $this->getValidationErrorResponse(
-                $this->queryValidator->getFormattedValidationErrors()
-            );
-        }
+            $data = $event->getResponse()->getData();
+            $shards = $data['_shards'] ?? null;
+            $failedShards = \is_array($shards) ? ($shards['failed'] ?? 0) : 0;
+            if ((\is_int($failedShards) && $failedShards > 0) || true === ($data['timed_out'] ?? false)) {
+                $incomplete = true;
+            }
+        };
 
-        $this->queryValidator->checkSearchQuery(\get_object_vars($query->query->search), $entityNamespace);
-        if (!empty($query->query->sort)) {
-            $this->queryValidator->checkSortQuery($query->query->sort, $entityNamespace);
-        }
-
-        if (!$this->queryValidator->isSearchQueryValid()) {
-            $this->getValidationErrorResponse(
-                $this->queryValidator->getFormattedValidationErrors()
-            );
-        }
-
+        $this->eventDispatcher->addListener(PostElasticaRequestEvent::class, $listener);
         try {
-            $elasticQuery = $this->searchManager->resolveQueryMapping($query, $entityNamespace);
-
-            return $this->repositoryManager->getRepository($entityNamespace)->executeSearch(
-                $elasticQuery,
-                $page,
-                $limit,
-                $this->options
-            );
-        } catch (\Exception $exception) {
-            $message = $exception->getMessage();
-            if (stripos($message, 'failed to create query') !== false) {
-                $message = 'Failed to create query';
-            }
-
-            $this->getValidationErrorResponse(
-                [
-                    'title' => 'Validation Failed',
-                    'detail' => $message,
-                ]
-            );
+            $result = $repository->executeSearch($elasticQuery, $offset, min($limit, $this->maxResultWindow - $offset), $this->showScore);
+        } finally {
+            $this->eventDispatcher->removeListener(PostElasticaRequestEvent::class, $listener);
         }
-    }
+        if ($incomplete) {
+            throw new HttpException(502, 'Elasticsearch returned incomplete search results.');
+        }
 
-    private function getValidationErrorResponse(array $formattedErrors)
-    {
-        throw new BadRequestHttpException(\json_encode($formattedErrors), null, Response::HTTP_BAD_REQUEST);
+        $result['totalPages'] = max(1, (int) ceil(min($result['totalItems'], $this->maxResultWindow) / $limit));
+
+        return $result;
     }
 }

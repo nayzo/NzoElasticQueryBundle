@@ -1,51 +1,46 @@
 <?php
 
-/**
+/*
  * This file is part of the NzoElasticQueryBundle package.
  *
- * (c) Ala Eddine Khefifi <alakhefifi@gmail.com>
+ * (c) Ala Eddine Khefifi <alakfpro@gmail.com>
  *
  * For the full copyright and license information, please view the LICENSE
  * file that was distributed with this source code.
  */
 
+declare(strict_types=1);
+
 namespace Nzo\ElasticQueryBundle\Security;
 
 use Symfony\Component\OptionsResolver\OptionsResolver;
-use Symfony\Component\Security\Core\Authorization\AuthorizationChecker;
+use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
-use Symfony\Component\Security\Core\Security;
 
+/** @internal */
 class SearchAccessChecker
 {
-    private $authorizationChecker;
-
-    public function __construct(AuthorizationChecker $authorizationChecker)
+    public function __construct(private readonly ?AuthorizationCheckerInterface $authorizationChecker = null)
     {
-        $this->authorizationChecker = $authorizationChecker;
     }
 
-    public function handleSearchAccess(array $accessOptions = [])
+    /** @param array<string, mixed> $accessOptions */
+    public function handleSearchAccess(array $accessOptions = []): void
     {
-        if (empty($accessOptions)) {
+        if ([] === $accessOptions) {
             return;
         }
 
-        $resolver = new OptionsResolver();
-        $resolver->setDefaults(
-            [
-                'role' => '',
-                'message' => 'Access Denied.',
-            ]
-        );
+        /** @var array{role: string, message: string} $options */
+        $options = (new OptionsResolver())
+            ->setRequired('role')
+            ->setAllowedTypes('role', 'string')
+            ->setAllowedValues('role', static fn (string $role): bool => '' !== trim($role))
+            ->setDefault('message', 'Access Denied.')
+            ->setAllowedTypes('message', 'string')
+            ->resolve($accessOptions);
 
-        $options = $resolver->resolve($accessOptions);
-
-        if (empty($options['role'])) {
-            return;
-        }
-
-        if (!$this->authorizationChecker->isGranted($options['role'])) {
+        if (true !== $this->authorizationChecker?->isGranted($options['role'])) {
             throw new AccessDeniedException($options['message']);
         }
     }

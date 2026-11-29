@@ -1,71 +1,54 @@
 <?php
 
-/**
+/*
  * This file is part of the NzoElasticQueryBundle package.
  *
- * (c) Ala Eddine Khefifi <alakhefifi@gmail.com>
+ * (c) Ala Eddine Khefifi <alakfpro@gmail.com>
  *
  * For the full copyright and license information, please view the LICENSE
  * file that was distributed with this source code.
  */
 
+declare(strict_types=1);
+
 namespace Nzo\ElasticQueryBundle\Repository;
 
+use FOS\ElasticaBundle\HybridResult;
 use FOS\ElasticaBundle\Repository;
 
 class SearchRepository extends Repository
 {
     /**
-     * @param array $query
-     * @param int|null $page
-     * @param int|null $limit
-     * @param array $options (int defaultPageNumber, int limitPerPage, int itemsMaxLimit, bool showScore)
-     * @return array
+     * @param array<string, mixed> $query
+     *
+     * @return array{items: list<object|array<array-key, mixed>>, totalItems: int}
      */
-    public function executeSearch(array $query, $page, $limit, array $options)
+    public function executeSearch(array $query, int $offset, int $limit, bool $showScore): array
     {
-        list($defaultPageNumber, $limitPerPage, $itemsMaxLimit, $showScore) = $options;
-        if (empty($page) || !\is_int($page) || $page < 1) {
-            $page = $defaultPageNumber;
-        }
-
-        if (empty($limit) || !\is_int($limit) || $limit < 1) {
-            $limit = $limitPerPage;
-        } else {
-            $limit = \min($limit, $itemsMaxLimit);
-        }
-
+        $query['track_total_hits'] = true;
         if ($showScore) {
-            $adapter = $this->finder->findHybridPaginated($query);
-            $adapter->setMaxPerPage($limit);
-            $adapter->setCurrentPage($page);
+            $query['track_scores'] = true;
+        }
 
-            /** @var FOS\ElasticaBundle\HybridResult $list */
-            $items = [];
-            foreach ($adapter->getIterator() as $hybridResult) {
-                $object = $hybridResult->getTransformed();
-                if (method_exists($object,'setScoreElastic')) {
-                    $object->setScoreElastic($hybridResult->getResult()->getScore());
+        $adapter = $showScore ? $this->createHybridPaginatorAdapter($query) : $this->createPaginatorAdapter($query);
+        $results = $adapter->getResults($offset, $limit);
+        $items = [];
+        foreach ($results->toArray() as $item) {
+            if ($showScore && $item instanceof HybridResult) {
+                $object = $item->getTransformed();
+                $score = $item->getResult()->getHit()['_score'] ?? null;
+                if (null !== $object && (\is_float($score) || \is_int($score)) && \is_callable([$object, 'setScoreElastic'])) {
+                    $object->setScoreElastic((float) $score);
                 }
-                $items[] = $hybridResult->getTransformed();
+            } else {
+                $object = $item;
             }
 
-            $totalHits = $adapter->getNbResults();
-
-            return [
-                'items' => $items,
-                'totalItems' => $adapter->getNbResults(),
-                'totalPages' => $totalHits ? (int)\ceil($totalHits / $limit) : 1,
-            ];
+            if (\is_object($object) || (!$showScore && \is_array($object))) {
+                $items[] = $object;
+            }
         }
 
-        $adapter = $this->finder->createPaginatorAdapter($query)->getResults(($page - 1) * $limit, $limit);
-        $totalHits = $adapter->getTotalHits();
-
-        return [
-            'items' => $adapter->toArray(),
-            'totalItems' => $totalHits,
-            'totalPages' => $totalHits ? (int)\ceil($totalHits / $limit) : 1,
-        ];
+        return ['items' => $items, 'totalItems' => $results->getTotalHits()];
     }
 }
