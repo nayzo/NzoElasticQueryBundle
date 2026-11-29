@@ -13,13 +13,16 @@ declare(strict_types=1);
 
 namespace Nzo\ElasticQueryBundle\Query;
 
+use FOS\ElasticaBundle\Event\PostElasticaRequestEvent;
 use FOS\ElasticaBundle\Manager\RepositoryManagerInterface;
 use Nzo\ElasticQueryBundle\Manager\SearchManager;
 use Nzo\ElasticQueryBundle\Repository\SearchRepository;
 use Nzo\ElasticQueryBundle\Security\SearchAccessChecker;
 use Nzo\ElasticQueryBundle\Service\IndexTools;
 use Nzo\ElasticQueryBundle\Validator\SchemaValidator;
+use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class ElasticQuerySearch
 {
@@ -29,6 +32,7 @@ class ElasticQuerySearch
         private readonly SearchManager $searchManager,
         private readonly IndexTools $indexTools,
         private readonly RepositoryManagerInterface $repositoryManager,
+        private readonly EventDispatcherInterface $eventDispatcher,
         private readonly int $defaultPageNumber,
         private readonly int $limitPerPage,
         private readonly int $itemsMaxLimit,
@@ -41,7 +45,7 @@ class ElasticQuerySearch
      * @param array<string, mixed>|string|\stdClass         $query
      * @param array{role: string, message?: string}|array{} $accessOptions
      *
-     * @return array{items: list<object>, totalItems: int, totalPages: int}
+     * @return array{items: list<object|array<array-key, mixed>>, totalItems: int, totalPages: int}
      */
     public function search(string|array|\stdClass $query, string $entityNamespace, ?int $page = null, ?int $limit = null, array $accessOptions = []): array
     {
@@ -66,7 +70,31 @@ class ElasticQuerySearch
             throw new \LogicException(sprintf('Configure a %s for the "%s" index.', SearchRepository::class, $index->getName()));
         }
 
-        $result = $repository->executeSearch($elasticQuery, $offset, min($limit, $this->maxResultWindow - $offset), $this->showScore);
+        // FOSElastica's paginator does not expose the response's shard or timeout metadata.
+        $incomplete = false;
+        $listener = static function (PostElasticaRequestEvent $event) use (&$incomplete): void {
+            if (!str_ends_with($event->getRequest()->getUri()->getPath(), '/_search')) {
+                return;
+            }
+
+            $data = $event->getResponse()->getData();
+            $shards = $data['_shards'] ?? null;
+            $failedShards = \is_array($shards) ? ($shards['failed'] ?? 0) : 0;
+            if ((\is_int($failedShards) && $failedShards > 0) || true === ($data['timed_out'] ?? false)) {
+                $incomplete = true;
+            }
+        };
+
+        $this->eventDispatcher->addListener(PostElasticaRequestEvent::class, $listener);
+        try {
+            $result = $repository->executeSearch($elasticQuery, $offset, min($limit, $this->maxResultWindow - $offset), $this->showScore);
+        } finally {
+            $this->eventDispatcher->removeListener(PostElasticaRequestEvent::class, $listener);
+        }
+        if ($incomplete) {
+            throw new HttpException(502, 'Elasticsearch returned incomplete search results.');
+        }
+
         $result['totalPages'] = max(1, (int) ceil(min($result['totalItems'], $this->maxResultWindow) / $limit));
 
         return $result;

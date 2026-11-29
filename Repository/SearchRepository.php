@@ -21,7 +21,7 @@ class SearchRepository extends Repository
     /**
      * @param array<string, mixed> $query
      *
-     * @return array{items: list<object>, totalItems: int}
+     * @return array{items: list<object|array<array-key, mixed>>, totalItems: int}
      */
     public function executeSearch(array $query, int $offset, int $limit, bool $showScore): array
     {
@@ -34,7 +34,7 @@ class SearchRepository extends Repository
         $results = $adapter->getResults($offset, $limit);
         $items = [];
         foreach ($results->toArray() as $item) {
-            if ($item instanceof HybridResult && $showScore) {
+            if ($showScore && $item instanceof HybridResult) {
                 $object = $item->getTransformed();
                 $score = $item->getResult()->getHit()['_score'] ?? null;
                 if (null !== $object && (\is_float($score) || \is_int($score)) && \is_callable([$object, 'setScoreElastic'])) {
@@ -44,7 +44,7 @@ class SearchRepository extends Repository
                 $object = $item;
             }
 
-            if (\is_object($object)) {
+            if (\is_object($object) || (!$showScore && \is_array($object))) {
                 $items[] = $object;
             }
         }

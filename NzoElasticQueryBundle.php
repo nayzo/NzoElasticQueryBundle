@@ -41,7 +41,7 @@ class NzoElasticQueryBundle extends AbstractBundle
                     ->normalizeKeys(false)
                     ->useAttributeAsKey('index')
                     ->arrayPrototype()
-                        ->requiresAtLeastOneElement()
+                        ->performNoDeepMerging()
                         ->scalarPrototype()
                             ->validate()
                                 ->ifTrue(static fn (mixed $field): bool => !\is_string($field) || '' === trim($field))
@@ -82,6 +82,7 @@ class NzoElasticQueryBundle extends AbstractBundle
             service(SearchManager::class),
             service(IndexTools::class),
             service('fos_elastica.repository_manager'),
+            service('event_dispatcher'),
             $config['default_page_number'],
             $config['limit_per_page'],
             $config['items_max_limit'],

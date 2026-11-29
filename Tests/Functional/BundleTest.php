@@ -75,9 +75,52 @@ class BundleTest extends TestCase
         self::assertSame([], $this->client()->requests);
     }
 
+    public function testWildcardOnAMappedNumericFieldIsRejectedBeforeSearching(): void
+    {
+        $this->boot(['allowed_fields' => ['public_catalog' => ['costPrice']]]);
+        $query = '{"query":{"search":{"and":{"field":"costPrice","wildcard":"10*"}}}}';
+
+        $response = $this->kernel->handle(Request::create('/products/search', 'POST', content: $query));
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertStringContainsString('not supported by the mapped field type', $response->getContent());
+        self::assertSame([], $this->client()->requests);
+    }
+
     public function testAnIndexWithoutAnAllowlistCannotBeSearched(): void
     {
         $this->boot(['allowed_fields' => []]);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('No searchable index is configured');
+        try {
+            $this->search()->search(self::MATCH_ALL, Product::class);
+        } finally {
+            self::assertSame([], $this->client()->requests);
+        }
+    }
+
+    public function testLaterConfigurationReplacesTheIndexAllowlist(): void
+    {
+        $this->boot(overrides: [['allowed_fields' => ['public_catalog' => ['title']]]]);
+
+        foreach ([
+            '{"query":{"search":{"and":{"field":"status","match":"published"}}}}',
+            '{"query":{"search":{},"sort":[{"field":"status","order":"ASC"}]}}',
+        ] as $query) {
+            $response = $this->kernel->handle(Request::create('/products/search', 'POST', content: $query));
+            self::assertSame(400, $response->getStatusCode());
+        }
+        self::assertSame([], $this->client()->requests);
+
+        $query = '{"query":{"search":{"and":{"field":"title","match":"desk"}},"sort":[{"field":"title","order":"ASC"}]}}';
+        self::assertSame(200, $this->kernel->handle(Request::create('/products/search', 'POST', content: $query))->getStatusCode());
+        self::assertCount(1, $this->client()->requests);
+    }
+
+    public function testLaterConfigurationCanDisableAnIndexWithAnEmptyList(): void
+    {
+        $this->boot(overrides: [['allowed_fields' => ['public_catalog' => []]]]);
 
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('No searchable index is configured');
@@ -96,6 +139,39 @@ class BundleTest extends TestCase
         $response = $this->kernel->handle(Request::create('/products/search', 'POST', content: self::MATCH_ALL));
 
         self::assertSame(500, $response->getStatusCode());
+    }
+
+    /** @dataProvider incompleteResponses */
+    public function testIncompleteSuccessfulBackendResponseIsRejected(bool $showScore, int $failedShards, bool $timedOut): void
+    {
+        $this->boot(['show_score' => $showScore]);
+        $this->client()->failedShards = $failedShards;
+        $this->client()->timedOut = $timedOut;
+
+        $response = $this->kernel->handle(Request::create('/products/search', 'POST', content: self::MATCH_ALL));
+
+        self::assertSame(502, $response->getStatusCode());
+        self::assertCount(1, $this->client()->requests);
+
+        $this->client()->failedShards = 0;
+        $this->client()->timedOut = false;
+        $response = $this->kernel->handle(Request::create('/products/search', 'POST', content: self::MATCH_ALL));
+
+        self::assertSame(200, $response->getStatusCode());
+    }
+
+    public static function incompleteResponses(): iterable
+    {
+        yield 'shard failure' => [false, 1, false];
+        yield 'shard failure with scores' => [true, 1, false];
+        yield 'timeout' => [false, 0, true];
+    }
+
+    public function testArrayResultsArePreservedWhenHydrationIsDisabled(): void
+    {
+        $this->boot(hydrate: false);
+
+        self::assertSame(['items' => [['id' => '42']], 'totalItems' => 1, 'totalPages' => 1], $this->search()->search(self::MATCH_ALL, Product::class));
     }
 
     public function testPaginationClipsLastPageAndKeepsExactTotalWhenScoresAreEnabled(): void
@@ -182,9 +258,9 @@ class BundleTest extends TestCase
         }
     }
 
-    private function boot(array $config = [], bool $security = false): void
+    private function boot(array $config = [], bool $security = false, array $overrides = [], bool $hydrate = true): void
     {
-        $this->kernel = new TestKernel($this->tempDir, $config, $security);
+        $this->kernel = new TestKernel($this->tempDir, $config, $security, $overrides, $hydrate);
         $this->kernel->boot();
     }
 

@@ -15,6 +15,8 @@ class RecordingClient
     public int $total = 1;
     public ?float $score = null;
     public int $status = 200;
+    public int $failedShards = 0;
+    public bool $timedOut = false;
 
     public function create(): Psr18Client
     {
@@ -22,6 +24,8 @@ class RecordingClient
             $this->requests[] = ['url' => $url, 'body' => $options['body']];
             $body = [
                 'took' => 1,
+                'timed_out' => $this->timedOut,
+                '_shards' => ['total' => 2, 'successful' => 2 - $this->failedShards, 'skipped' => 0, 'failed' => $this->failedShards],
                 'hits' => [
                     'total' => ['value' => $this->total, 'relation' => 'eq'],
                     'max_score' => $this->score,

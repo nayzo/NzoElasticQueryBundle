@@ -89,9 +89,10 @@ class SearchManager
         $this->schemaValidator->validateCondition($node);
         $field = $node->field;
         unset($properties['field']);
-        $operator = array_key_first($properties);
+        $operator = (string) array_key_first($properties);
         $value = reset($properties);
-        $paths = $this->indexTools->resolveField($index, $field)['nestedPaths'];
+        ['definition' => $definition, 'nestedPaths' => $paths] = $this->indexTools->resolveField($index, $field);
+        $this->validateConditionType($operator, $value, $definition['type'] ?? null);
 
         $query = match ($operator) {
             'match', 'notmatch' => ['match' => [$field => $value]],
@@ -109,6 +110,31 @@ class SearchManager
         return \in_array($operator, ['notmatch', 'notin'], true) || ('isnull' === $operator && true === $value)
             ? ['bool' => ['must_not' => [$query]]]
             : $query;
+    }
+
+    private function validateConditionType(string $operator, mixed $value, mixed $type): void
+    {
+        $category = match ($type) {
+            'byte', 'short', 'integer', 'long', 'unsigned_long', 'half_float', 'float', 'double', 'scaled_float' => 'number',
+            'date', 'date_nanos' => 'date',
+            'boolean' => 'boolean',
+            default => null,
+        };
+        if (null === $category || 'isnull' === $operator) {
+            return;
+        }
+
+        $isRange = \in_array($operator, ['gt', 'gte', 'lt', 'lte', 'range'], true);
+        foreach (\is_array($value) ? $value : [$value] as $operand) {
+            $compatible = 'wildcard' !== $operator && match ($category) {
+                'number' => $isRange ? \is_int($operand) || \is_float($operand) : is_numeric($operand),
+                'date' => \is_string($operand) || \is_int($operand) || \is_float($operand),
+                'boolean' => !$isRange && (\is_bool($operand) || \in_array($operand, ['true', 'false'], true)),
+            };
+            if (!$compatible) {
+                throw new BadRequestHttpException(sprintf('The "%s" operator or value is not supported by the mapped field type.', $operator));
+            }
+        }
     }
 
     /** @return array<string, array<string, mixed>> */

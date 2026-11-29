@@ -34,9 +34,17 @@ class TestKernel extends Kernel implements CompilerPassInterface
 {
     use MicroKernelTrait;
 
-    /** @param array<string, mixed> $searchConfig */
-    public function __construct(private readonly string $tempDir, private readonly array $searchConfig, private readonly bool $security)
-    {
+    /**
+     * @param array<string, mixed>       $searchConfig
+     * @param list<array<string, mixed>> $searchOverrides
+     */
+    public function __construct(
+        private readonly string $tempDir,
+        private readonly array $searchConfig,
+        private readonly bool $security,
+        private readonly array $searchOverrides,
+        private readonly bool $hydrate,
+    ) {
         parent::__construct('test', false);
     }
 
@@ -98,19 +106,22 @@ class TestKernel extends Kernel implements CompilerPassInterface
                         'model' => Product::class,
                         'listener' => false,
                         'provider' => ['service' => UnusedProvider::class],
-                        'elastica_to_model_transformer' => ['service' => ProductTransformer::class],
+                        'elastica_to_model_transformer' => ['service' => ProductTransformer::class, 'hydrate' => $this->hydrate],
                         'repository' => SearchRepository::class,
                     ],
                 ],
             ],
         ]);
         $container->extension('nzo_elastic_query', $this->searchConfig + ['allowed_fields' => ['public_catalog' => ['title', 'status']]]);
+        foreach ($this->searchOverrides as $override) {
+            $container->extension('nzo_elastic_query', $override);
+        }
 
         $services = $container->services();
         $services->set('logger', NullLogger::class);
         $services->set(RecordingClient::class)->public();
         $services->set('test.elastic_http_client', Psr18Client::class)->factory([service(RecordingClient::class), 'create']);
-        $services->set(ProductTransformer::class);
+        $services->set(ProductTransformer::class)->args([$this->hydrate]);
         $services->set(UnusedProvider::class);
         $services->set(SearchController::class)->autowire()->public();
     }

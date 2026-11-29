@@ -7,17 +7,19 @@ NzoElasticQueryBundle
 
 This Symfony bundle turns a small JSON query language into Elasticsearch searches, so clients can filter, sort and page through results without sending raw Elasticsearch queries. You choose which fields can be searched.
 
-It uses [FOSElasticaBundle](https://github.com/FriendsOfSymfony/FOSElasticaBundle) to query the index and return model objects.
+It uses [FOSElasticaBundle](https://github.com/FriendsOfSymfony/FOSElasticaBundle) to query the index and return model objects or, with hydration disabled and scores off, arrays.
 
 Which version do I need?
 ------------------------
 
-| Your application | Elasticsearch | Bundle version | Install |
+| Your application | Elasticsearch (upstream support) | Bundle version | Install |
 |---|---|---|---|
 | PHP 8.1 or later, Symfony 6.4, 7.4 or 8 | 8 or 9, matching the installed Elastica major | **4** | `composer require nzo/elastic-query-bundle:^4.0` |
 | PHP 7.2.5 or later, Symfony 4.4 or 5 | 7 | **3** | `composer require nzo/elastic-query-bundle:^3.1` |
 
 The versions of Symfony you can install also depend on your PHP version. FOSElasticaBundle 7.2 does not support Symfony 7.0 through 7.3. Follow its requirements for the Elasticsearch client and persistence driver you use.
+
+The Elasticsearch versions in the table reflect FOSElasticaBundle and Elastica support. This bundle's test suite boots a Symfony kernel and verifies the Elasticsearch queries and response handling using a simulated HTTP transport. It does not run against live Elasticsearch clusters.
 
 The documentation for version 3 is [on the 3.x branch](https://github.com/nayzo/NzoElasticQueryBundle/tree/3.x#readme). Upgrading? Start with [UPGRADE-4.0.md](UPGRADE-4.0.md).
 
@@ -72,7 +74,7 @@ Set `ELASTICSEARCH_URL` to the URL of your cluster and populate the index:
 php bin/console fos:elastica:populate --index=public_catalog
 ```
 
-Then list the fields you want to expose. Use the FOSElastica configuration key (`public_catalog`), not the physical index name (`shop-products`). Configure at most one searchable index per model. An index absent from the list is not searchable through this bundle.
+Then list the fields you want to expose. Use the FOSElastica configuration key (`public_catalog`), not the physical index name (`shop-products`). Configure at most one searchable index per model. An index with no allowed fields is not searchable through this bundle.
 
 ```yaml
 # config/packages/nzo_elastic_query.yaml
@@ -87,6 +89,8 @@ nzo_elastic_query:
     show_score: false                     # Request scores and pass them to setScoreElastic() if available
     allow_leading_wildcards: false        # Allow patterns that start with * or ?
 ```
+
+When a later configuration file defines the same index under `allowed_fields`, its list replaces the earlier list for that index. To disable an inherited index, set `public_catalog: []` under `allowed_fields` in the later file. Omitting the key keeps the inherited list.
 
 Usage
 -----
@@ -147,7 +151,7 @@ Send JSON like this to the controller:
 }
 ```
 
-You can also pass the same structure as a PHP array or a `stdClass` object. Invalid filters, disallowed fields and invalid page numbers throw `BadRequestHttpException` (HTTP 400). Backend failures are reported as server errors. If you need a JSON error body, configure it in your application.
+You can also pass the same structure as a PHP array or a `stdClass` object. Invalid query syntax, known filter and field type mismatches, disallowed fields and invalid page numbers throw `BadRequestHttpException` (HTTP 400). Elasticsearch still validates mapping-specific details such as custom date formats. Backend failures are reported as server errors. If you need a JSON error body, configure it in your application.
 
 ### Query language
 
@@ -155,7 +159,7 @@ You can also pass the same structure as a PHP array or a `stdClass` object. Inva
 - Each condition has a `field` and one operator. `match` and `notmatch` accept a string, number or boolean and use Elasticsearch's `match` query. `in` and `notin` compare exact terms and take a non-empty list of distinct scalar values.
 - `isnull` takes a boolean. `true` matches documents without an indexed value; `false` requires an indexed value.
 - `gt`, `gte`, `lt`, `lte` and inclusive `range` accept numbers or dates such as `2026-01-01` and `2026-01-01T12:30:00` without a time zone. `range` takes two ordered numbers or two ordered dates.
-- `wildcard` takes a string pattern, for example `desk*`. Use it with a keyword field when you want to match the entire field value. Prefer a literal prefix: patterns that start with `*` or `?` are more expensive.
+- `wildcard` takes a string pattern, for example `desk*`. Use it with a keyword field when you want to match the entire field value. Numeric, date and boolean fields do not support this operator. Prefer a literal prefix: patterns that start with `*` or `?` are more expensive.
 - `sort` is optional and accepts an ordered list of `{field, order}` entries. Order is `ASC` or `DESC`. Sorting a `text` field requires a sortable `.sort` multifield, as shown above. Dotted fields are validated against the mapping. For nested fields each condition produces its own Elasticsearch nested query; separate conditions in an `and` group can match different nested objects.
 
 ### Pagination and scores
@@ -163,6 +167,8 @@ You can also pass the same structure as a PHP array or a `stdClass` object. Inva
 Pages start at 1. Pass `null` to use a configured default. The default page size cannot exceed `items_max_limit`, which cannot exceed `max_result_window`. Set `max_result_window` no higher than the Elasticsearch index's `index.max_result_window`.
 
 The result contains `items`, the total matching hits (`totalItems`) and the number of reachable pages (`totalPages`, at least 1). A page that begins inside the window may have fewer items than requested. A page that begins outside the window is refused. With `show_score: true`, add a public `setScoreElastic(float $score): void` to your model if you want the bundle to assign the score when Elasticsearch returns one.
+
+With `hydrate: false` in the FOSElastica transformer configuration, keep `show_score: false` to receive array rows in `items`. A search response reporting failed shards or a timeout is refused with HTTP 502, even if Elasticsearch returned HTTP 200.
 
 Security
 --------

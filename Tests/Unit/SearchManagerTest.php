@@ -65,20 +65,21 @@ class SearchManagerTest extends TestCase
     }
 
     /** @dataProvider ranges */
-    public function testRangeOperators(string $operator, mixed $value, array $expected): void
+    public function testRangeOperators(string $field, string $operator, mixed $value, array $expected): void
     {
-        $query = $this->compile(['query' => ['search' => ['and' => ['field' => 'price', $operator => $value]]]]);
+        $query = $this->compile(['query' => ['search' => ['and' => ['field' => $field, $operator => $value]]]]);
 
-        self::assertSame([['range' => ['price' => $expected]]], $query['query']['bool']['must']);
+        self::assertSame([['range' => [$field => $expected]]], $query['query']['bool']['must']);
     }
 
     public static function ranges(): iterable
     {
-        yield 'exclusive lower' => ['gt', 0, ['gt' => 0]];
-        yield 'inclusive lower' => ['gte', '2026-01-01', ['gte' => '2026-01-01']];
-        yield 'exclusive upper' => ['lt', 1.5, ['lt' => 1.5]];
-        yield 'inclusive upper' => ['lte', '2026-12-31T12:30', ['lte' => '2026-12-31T12:30']];
-        yield 'closed pair' => ['range', [1, 2.5], ['gte' => 1, 'lte' => 2.5]];
+        yield 'exclusive lower' => ['price', 'gt', 0, ['gt' => 0]];
+        yield 'inclusive lower' => ['releasedAt', 'gte', '2026-01-01', ['gte' => '2026-01-01']];
+        yield 'exclusive upper' => ['price', 'lt', 1.5, ['lt' => 1.5]];
+        yield 'inclusive upper' => ['releasedAt', 'lte', '2026-12-31T12:30', ['lte' => '2026-12-31T12:30']];
+        yield 'closed pair' => ['price', 'range', [1, 2.5], ['gte' => 1, 'lte' => 2.5]];
+        yield 'date as epoch milliseconds' => ['releasedAt', 'gt', 123456789, ['gt' => 123456789]];
     }
 
     public function testWildcardOnlyEnablesLeadingPatternsIfConfigured(): void
@@ -88,6 +89,26 @@ class SearchManagerTest extends TestCase
 
         self::assertSame([['wildcard' => ['status' => 'pub*']]], $prefix['query']['bool']['must']);
         self::assertSame([['wildcard' => ['status' => '*ished']]], $suffix['query']['bool']['must']);
+    }
+
+    /** @dataProvider incompatibleConditions */
+    public function testIncompatibleConditionIsRejected(string $field, string $operator, mixed $value): void
+    {
+        $this->expectException(BadRequestHttpException::class);
+        $this->expectExceptionMessage('not supported by the mapped field type');
+
+        $this->compile(['query' => ['search' => ['and' => ['field' => $field, $operator => $value]]]]);
+    }
+
+    public static function incompatibleConditions(): iterable
+    {
+        yield 'wildcard on number' => ['price', 'wildcard', '12*'];
+        yield 'wildcard on date' => ['releasedAt', 'wildcard', '2026*'];
+        yield 'non-numeric match on number' => ['price', 'match', 'published'];
+        yield 'non-numeric term on number' => ['price', 'notin', [10, 'published']];
+        yield 'date bound on number' => ['price', 'gte', '2026-01-01'];
+        yield 'range on boolean' => ['available', 'lte', 1];
+        yield 'boolean term on date' => ['releasedAt', 'in', [true]];
     }
 
     /** @dataProvider invalidQueries */
@@ -115,8 +136,8 @@ class SearchManagerTest extends TestCase
         yield 'non-finite JSON number' => ['{"query":{"search":{"and":{"field":"price","match":1e999}}}}'];
         yield 'wrong range types' => [['query' => ['search' => ['and' => ['field' => 'price', 'range' => ['2026-01-01', 10]]]]]];
         yield 'reversed range' => [['query' => ['search' => ['and' => ['field' => 'price', 'range' => [10, 1]]]]]];
-        yield 'impossible date' => [['query' => ['search' => ['and' => ['field' => 'price', 'gte' => '2026-02-30']]]]];
-        yield 'date with null byte' => [['query' => ['search' => ['and' => ['field' => 'price', 'gte' => "2026-01-01\0"]]]]];
+        yield 'impossible date' => [['query' => ['search' => ['and' => ['field' => 'releasedAt', 'gte' => '2026-02-30']]]]];
+        yield 'date with null byte' => [['query' => ['search' => ['and' => ['field' => 'releasedAt', 'gte' => "2026-01-01\0"]]]]];
         yield 'leading wildcard' => [['query' => ['search' => ['and' => ['field' => 'status', 'wildcard' => '?ublished']]]]];
         yield 'too many terms' => [['query' => ['search' => ['and' => ['field' => 'price', 'in' => range(1, 101)]]]]];
         yield 'too many sorts' => [['query' => ['search' => [], 'sort' => array_fill(0, 11, ['field' => 'status', 'order' => 'ASC'])]]];
@@ -143,11 +164,13 @@ class SearchManagerTest extends TestCase
             ]],
             'status' => ['type' => 'keyword'],
             'price' => ['type' => 'float'],
+            'releasedAt' => ['type' => 'date'],
+            'available' => ['type' => 'boolean'],
             'description' => ['type' => 'text'],
             'internal' => ['type' => 'keyword'],
         ]]]);
         $schema = new SchemaValidator(16384);
-        $indexTools = new IndexTools($this->createStub(ManagerInterface::class), ['catalog' => ['details.label', 'offers.sellers.name', 'status', 'price', 'description']]);
+        $indexTools = new IndexTools($this->createStub(ManagerInterface::class), ['catalog' => ['details.label', 'offers.sellers.name', 'status', 'price', 'releasedAt', 'available', 'description']]);
 
         return (new SearchManager($indexTools, $schema, $allowLeadingWildcards))->resolveQueryMapping($schema->decode($input), $index);
     }
