@@ -1,37 +1,60 @@
 {
     "name": "nzo/elastic-query-bundle",
     "type": "symfony-bundle",
-    "description": "Symfony bundle used to execute search based on simple query language for the Elasticsearch system",
-    "keywords": ["search", "data", "elasticsearch", "query", "language"],
+    "description": "Search Elasticsearch from Symfony with a small, validated JSON query language",
+    "keywords": ["symfony", "elasticsearch", "elastica", "search", "query", "filter", "pagination"],
     "license": "MIT",
     "authors": [
         {
             "name": "Ala Eddine Khefifi",
-            "email": "alakhefifi@gmail.com"
+            "email": "alakfpro@gmail.com"
         }
     ],
     "autoload": {
-        "psr-4": { "Nzo\\ElasticQueryBundle\\": "" }
+        "psr-4": {
+            "Nzo\\ElasticQueryBundle\\": ""
+        },
+        "exclude-from-classmap": ["/Tests/"]
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Nzo\\ElasticQueryBundle\\Tests\\": "Tests/"
+        }
     },
     "require": {
-        "php": ">=7.2.5",
+        "php": ">=8.1",
         "ext-json": "*",
-        "doctrine/orm": "^2.6",
-        "doctrine/persistence": "^1.0|^2.0",
-        "friendsofsymfony/elastica-bundle": "^6.0.0-beta4",
-        "justinrainbow/json-schema": "^5.2",
-        "symfony/framework-bundle": "^4.4|^5.0",
-        "symfony/http-foundation": "^4.4|^5.0",
-        "symfony/http-kernel": "^4.4|^5.0",
-        "symfony/options-resolver": "^4.4|^5.0",
-        "symfony/security-core": "^4.4|^5.2.8",
-        "symfony/serializer": "^4.4|^5.0",
-        "symfony/string": "^5.0"
+        "friendsofsymfony/elastica-bundle": "^7.2",
+        "justinrainbow/json-schema": "^6.7.2",
+        "symfony/config": "^6.4 || ^7.4 || ^8.0",
+        "symfony/dependency-injection": "^6.4 || ^7.4 || ^8.0",
+        "symfony/framework-bundle": "^6.4 || ^7.4 || ^8.0",
+        "symfony/http-kernel": "^6.4 || ^7.4 || ^8.0",
+        "symfony/options-resolver": "^6.4 || ^7.4 || ^8.0",
+        "symfony/security-core": "^6.4 || ^7.4 || ^8.0"
+    },
+    "suggest": {
+        "symfony/security-bundle": "Provides the authorization checker for role-protected searches"
     },
     "require-dev": {
-        "phpunit/phpunit": "^4.8 || ^5.0"
+        "friendsofphp/php-cs-fixer": "^3.68",
+        "nyholm/psr7": "^1.8",
+        "phpstan/phpstan": "^1.12 || ^2.0",
+        "phpunit/phpunit": "^9.6",
+        "rector/rector": "^1.2 || ^2.0",
+        "symfony/filesystem": "^6.4 || ^7.4 || ^8.0",
+        "symfony/http-client": "^6.4 || ^7.4 || ^8.0",
+        "symfony/security-bundle": "^6.4 || ^7.4 || ^8.0"
     },
     "config": {
+        "allow-plugins": {
+            "php-http/discovery": false
+        },
         "sort-packages": true
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-master": "4.0-dev"
+        }
     }
 }
